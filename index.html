@@ -847,14 +847,11 @@ const FS_LOGINS          = 'loginActivity'; // one doc per user: last login, cou
 const FS_REVOKED         = 'revokedUsers';  // pharmasave/revokedUsers {emails:[]} — owner-written
 
 // ── Access control ────────────────────────────────────────────────
+// The owner is the only address in the code: it signs in without a users/
+// lookup and writes its own doc. Everyone else is a users/{email} doc that the
+// owner manages in Settings → Users. This repo is public, so staff addresses
+// never go here.
 const OWNER_EMAIL = 'eslam.elbana@gmail.com';
-// Emails that always get full access without a Firestore users/ lookup.
-// Add any trusted email here to guarantee access even before the admin
-// panel seeds the users collection.
-const TRUSTED_EMAILS = [
-  'eslam.elbana@gmail.com',
-  'escarpment.pharmacy@gmail.com',
-];
 const ALL_PAGES   = ['Dashboard','Projections','EHC','Insights','Weekly Metrics','Monthly Data','Expenses','Settings'];
 // 'Forecast' was retired in Oct 2026 and replaced by Projections. Stored
 // permission docs may still list it; nothing reads that name any more.
@@ -6260,25 +6257,8 @@ function normalizePages(pages) {
   return p.filter(x => GRANTABLE_PAGES().includes(x));
 }
 
-// Default users that should always exist in Firestore.
-// merge:true means existing page assignments are never overwritten.
-// Add new permanent accounts here — they will be created automatically
-// the next time the owner logs in (even if the system is already bootstrapped).
-const DEFAULT_USERS = [
-  { email: 'eslam.elbana@gmail.com',                pages: [...ALL_PAGES], role: 'Owner'        },
-  { email: 'escarpment.pharmacy@gmail.com',          pages: [...ALL_PAGES], role: 'Full Access'  },
-  { email: 'doctormetwally84@gmail.com',             pages: [...ALL_PAGES], role: 'Full Access',  authMethod: 'google' },
-  { email: 'tatjana.dsouza@escarpmenthealth.ca',     pages: ['EHC'],        role: 'Clinic Staff', authMethod: 'email', mustChangePassword: true },
-  { email: 'tatjana.dsouza@gmail.com',               pages: ['EHC'],        role: 'Clinic Staff', authMethod: 'google' },
-  // escarpmenthealth.ca is on Microsoft 365, not Google Workspace, so a work
-  // address cannot use "Sign in with Google" — clinic staff on that domain are
-  // email/password. The Firebase Auth account must be created in the console
-  // first; this record only grants what that account may see once it signs in.
-  { email: 'vanessa.silaphet@escarpmenthealth.ca',   pages: ['EHC'],        role: 'Clinic Staff', authMethod: 'email', mustChangePassword: true },
-];
-
-// Ensures every entry in DEFAULT_USERS exists in Firestore.
-// Called on every owner login — merge:true means existing records are never clobbered.
+// Owner-login housekeeping on the users collection. Accounts themselves are
+// added and removed in Settings → Users; none are listed in the code.
 async function bootstrapUsersIfNeeded() {
   const col  = db.collection(FS_USERS);
   const opts = { merge: true };
@@ -6333,48 +6313,29 @@ async function bootstrapUsersIfNeeded() {
     console.warn('[Bootstrap] Projections grant skipped:', e.code || e.message);
   }
 
-  // Read revocations fresh from Firestore — never from the in-memory settings,
-  // which is still empty at this point. If it cannot be read, create nobody:
-  // assuming an empty list is exactly how a removed user gets resurrected.
-  const revoked = await getRevokedUsers();
-  if (revoked === null) {
-    console.warn('[Bootstrap] revoked list unreadable — skipping user seeding');
-    return;
-  }
-  // Fetch all default-user docs in parallel to see which are missing
-  const snapshots = await Promise.all(DEFAULT_USERS.map(u => col.doc(u.email).get()));
-  const toCreate  = DEFAULT_USERS.filter((u, i) => !snapshots[i].exists && !revoked.includes(u.email));
-  if (toCreate.length) {
-    await Promise.all(toCreate.map(u => col.doc(u.email).set(u, opts)));
-    console.log('[Bootstrap] Created missing user docs:', toCreate.map(u => u.email));
-  }
-
-  // Backfill pages for full-access roles. When a new page is added to ALL_PAGES,
-  // existing permission docs still hold the old list, so those users would never
-  // see it. Restricted users (e.g. clinic staff) are deliberately left alone.
-  const backfills = [];
-  DEFAULT_USERS.forEach((u, i) => {
-    const snap = snapshots[i];
-    if (!snap.exists) return;                      // just created above with full list
-    const cur  = snap.data() || {};
-    if (cur.removed === true) return;               // never re-widen a removed account
-    // Decide from what THIS entry is defined to grant, not from the role string
-    // stored in Firestore. The admin panel lets role and pages be set
-    // independently, so a stale or mistaken role of 'Full Access' on a clinic
-    // account would otherwise silently hand it every page on the next
-    // owner login — overriding the pages the owner had actually chosen.
-    const intended = DEFAULT_USERS[i];
-    const grantsAll = Array.isArray(intended.pages) && ALL_PAGES.every(p => intended.pages.includes(p));
-    if (!grantsAll) return;
-    const have   = Array.isArray(cur.pages) ? cur.pages : [];
-    const merged = [...new Set([...have, ...ALL_PAGES])];
-    if (merged.length !== have.length) {
-      backfills.push({ email: u.email, merged });
+  // Give a newly added page to everyone who already had every page. The owner
+  // doc remembers which pages existed at the last owner login (knownPages), so
+  // "had full access" is read from the pages each person actually holds, never
+  // from the role label. The first run only records the list.
+  try {
+    const ownerRef = col.doc(OWNER_EMAIL);
+    const ownerDoc = await ownerRef.get();
+    const known    = ownerDoc.exists ? (ownerDoc.data() || {}).knownPages : null;
+    const added    = Array.isArray(known) ? ALL_PAGES.filter(p => !known.includes(p)) : [];
+    if (added.length) {
+      const everyone = await col.get();
+      const widen    = everyone.docs.filter(d => {
+        const pg = (d.data() || {}).pages;
+        return d.id !== OWNER_EMAIL && Array.isArray(pg) && known.every(p => pg.includes(p));
+      });
+      await Promise.all(widen.map(d => col.doc(d.id).set({ pages: [...new Set([...d.data().pages, ...added])] }, opts)));
+      if (widen.length) console.log('[Bootstrap] Gave new pages', added, 'to', widen.length, 'full-access user(s)');
     }
-  });
-  if (backfills.length) {
-    await Promise.all(backfills.map(b => col.doc(b.email).set({ pages: b.merged }, opts)));
-    console.log('[Bootstrap] Backfilled pages for:', backfills.map(b => b.email));
+    if (!Array.isArray(known) || added.length || known.length !== ALL_PAGES.length) {
+      await ownerRef.set({ knownPages: [...ALL_PAGES] }, opts);
+    }
+  } catch (e) {
+    console.warn('[Bootstrap] new-page backfill skipped:', e.code || e.message);
   }
 }
 
@@ -6478,16 +6439,6 @@ function relTime(iso) {
 // still {}, so it could replace pharmasave/settings with nothing but the list,
 // and a later save from memory could drop the list again. arrayUnion/arrayRemove
 // with merge touch only this one field and never race with the settings load.
-async function getRevokedUsers() {
-  try {
-    const snap = await db.collection(FS_COL).doc(FS_REVOKED).get();
-    const d = snap.exists ? (snap.data() || {}) : {};
-    return Array.isArray(d.emails) ? d.emails : [];
-  } catch (e) {
-    console.warn('[Access] could not read revoked users:', e.code || e.message);
-    return null;   // unknown — callers must fail closed, not assume "nobody"
-  }
-}
 function revokeUserEmail(email) {
   return db.collection(FS_COL).doc(FS_REVOKED)
     .set({ emails: firebase.firestore.FieldValue.arrayUnion(email) }, { merge: true });
@@ -6786,32 +6737,29 @@ document.addEventListener('DOMContentLoaded', () => {
     recordLogin(user);   // fire-and-forget; never gates the app
 
     try {
-      // ── TRUSTED EMAILS: never block on Firestore ─────────────────
-      if (TRUSTED_EMAILS.includes(user.email)) {
-        const role = user.email === OWNER_EMAIL ? 'Owner' : 'Full Access';
-        console.log('[Auth] Trusted email — full access granted, role:', role);
-        userRecord = { email: user.email, pages: [...ALL_PAGES, ...(user.email === OWNER_EMAIL ? ['Bank'] : [])], role };
+      // ── OWNER: never block on Firestore ──────────────────────────
+      if (user.email === OWNER_EMAIL) {
+        console.log('[Auth] Owner — full access granted');
+        userRecord = { email: user.email, pages: [...ALL_PAGES, 'Bank'], role: 'Owner' };
 
-        // Owner: always write their own user doc before loadState runs.
+        // Always write the owner's own user doc before loadState runs.
         // This is idempotent (merge:true) and guarantees the doc exists
         // so Firestore rules can pass the exists() check on pharmasave reads.
-        // Background-seed other default users after the doc is confirmed.
-        if (user.email === OWNER_EMAIL) {
-          setLoadMsg('Setting up access…');
-          try {
-            await withTimeout(
-              db.collection(FS_USERS).doc(OWNER_EMAIL).set(
-                { email: OWNER_EMAIL, pages: [...ALL_PAGES, 'Bank'], role: 'Owner' },
-                { merge: true }
-              ), 6000
-            );
-            console.log('[Auth] Owner doc written');
-            // Seed other default users in background (non-blocking)
-            bootstrapUsersIfNeeded().catch(e => console.warn('[Bootstrap]', e.message));
-          } catch (bErr) {
-            console.warn('[Auth] Owner doc write failed/timed out:', bErr.message);
-            // Continue — if old permissive rules are in place, loadState may still work
-          }
+        // Owner housekeeping runs in the background after the doc is confirmed.
+        setLoadMsg('Setting up access…');
+        try {
+          await withTimeout(
+            db.collection(FS_USERS).doc(OWNER_EMAIL).set(
+              { email: OWNER_EMAIL, pages: [...ALL_PAGES, 'Bank'], role: 'Owner' },
+              { merge: true }
+            ), 6000
+          );
+          console.log('[Auth] Owner doc written');
+          // Users-collection housekeeping in background (non-blocking)
+          bootstrapUsersIfNeeded().catch(e => console.warn('[Bootstrap]', e.message));
+        } catch (bErr) {
+          console.warn('[Auth] Owner doc write failed/timed out:', bErr.message);
+          // Continue — if old permissive rules are in place, loadState may still work
         }
 
         // Load app data
@@ -6875,13 +6823,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('authGate').style.display = 'none';
     const firstPage = landingPage();
     navigate(firstPage);
-    // A trusted non-owner can still be granted Bank in Settings → Users; the fast
-    // path above doesn't read their doc, so pick that grant up in the background.
-    if (TRUSTED_EMAILS.includes(user.email) && user.email !== OWNER_EMAIL) {
-      fetchUserRecord(user.email).then(r => {
-        if (r && r.pages.includes('Bank') && userRecord && !userRecord.pages.includes('Bank')) { userRecord.pages.push('Bank'); renderNav(); }
-      }).catch(() => {});
-    }
     // Bank data feeds the Dashboard and Monthly Data "actual expenses" too.
     if (bkCanSee()) loadBank().then(() => { if (['dashboard', 'monthly', 'health'].includes(currentPage)) renderPage(currentPage); });
     console.log('[Auth] App ready. Page:', firstPage);
