@@ -638,6 +638,18 @@ select.bk-cat{font-size:.8rem;min-height:40px;padding:0 6px;border:1.5px solid v
 .pj .psave input{font:inherit;font-size:13.5px;font-weight:600;color:var(--ink);background:var(--input-bg);border:1px solid var(--line2);border-radius:9px;padding:8px 11px;width:240px;max-width:100%}
 .pj .psave input:focus{outline:2px solid var(--amber);outline-offset:1px}
 .pj .tcard{padding:20px 22px 8px}
+.pj .tp{padding-bottom:18px}
+.pj .tp-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
+.pj .tp-bar select{font:inherit;font-size:13.5px;font-weight:700;color:var(--ink);background:var(--input-bg);border:1px solid var(--line2);border-radius:9px;padding:8px 11px;max-width:100%}
+.pj .tp-on{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;padding:6px 11px;border-radius:999px;background:rgba(34,192,138,.15);color:var(--gt)}
+.pj .tp .tt{min-width:560px}
+.pj .tp .tt input{font:inherit;font-size:14px;font-weight:700;width:96px;text-align:right;color:var(--ink);background:var(--input-bg);border:1px solid var(--line2);border-radius:7px;padding:6px 8px;font-variant-numeric:tabular-nums}
+.pj .tp .tt input:focus{outline:2px solid var(--amber);outline-offset:1px}
+.pj .tp .tt input.ed{border-color:rgba(245,166,35,.75)}
+.pj .tp .tt td.wk{color:var(--mut);font-weight:600}
+.pj .tp-note{margin:12px 0 0;font-size:12.5px;line-height:1.55;color:var(--fnt)}
+.pj .tp-save{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.pj .tp-save span{font-size:12.5px;color:var(--amber-t);font-weight:700}
 .pj .thead p{margin:6px 0 0;font-size:13.5px;color:var(--mut)}
 .pj .tscroll{overflow-x:auto;margin-top:12px}
 .pj .tt{width:100%;min-width:680px;border-collapse:collapse;font-variant-numeric:tabular-nums}
@@ -1563,9 +1575,16 @@ function pjCleanPlan(id, p) {
                  k: isFinite(Number(p.k)) ? Number(p.k) : 6, lv,
                  savedAt: typeof p.savedAt === 'string' ? p.savedAt : '', savedBy: typeof p.savedBy === 'string' ? p.savedBy : '' };
   if (isFinite(Number(p.t)) && p.t !== null && p.t !== '') plan.t = Number(p.t);
+  // The 12 months locked in when the plan was saved (plans saved earlier have none).
+  const num = v => v == null || v === '' || !isFinite(Number(v)) ? null : Math.round(Number(v));
+  if (Array.isArray(p.months)) {
+    const ms = p.months.filter(r => r && /^\d{4}-\d{2}$/.test(r.key)).slice(0, 12).map(r => ({ key: r.key, cnt: num(r.cnt), fm: num(r.fm), net: num(r.net) }));
+    if (ms.length) plan.months = ms;
+  }
+  if (p.rates && typeof p.rates === 'object') { const f = Number(p.rates.fm), g = Number(p.rates.gp); plan.rates = { fm: isFinite(f) ? f : 0, gp: isFinite(g) ? g : 0 }; }
   return plan;
 }
-const pjPlanDoc   = p => { const d = { name: p.name, w: p.w, goal: p.goal, k: p.k, lv: Object.assign({}, PJ_LV0, p.lv), savedAt: p.savedAt, savedBy: p.savedBy }; if (typeof p.t === 'number') d.t = p.t; if (p.m) d.m = p.m; return d; };
+const pjPlanDoc   = p => { const d = { name: p.name, w: p.w, goal: p.goal, k: p.k, lv: Object.assign({}, PJ_LV0, p.lv), savedAt: p.savedAt, savedBy: p.savedBy }; if (typeof p.t === 'number') d.t = p.t; if (p.m) d.m = p.m; if (p.months) d.months = p.months; if (p.rates) d.rates = p.rates; return d; };
 const pjSortPlans = a => a.sort((x, y) => (x.savedAt || '').localeCompare(y.savedAt || '') || x.name.localeCompare(y.name));
 
 async function pjFetchPlans() {
@@ -1611,11 +1630,17 @@ async function pjSavePlan(plan) {
   _pj.plans = pjSortPlans(list.concat([plan]));
   pjDrawPlans();
   try {
-    await pjPlansRef().set({ plans: { [plan.id]: pjPlanDoc(plan) } }, { merge: true });
+    // set() with merge would keep a stale field the new version leaves out; write the plan whole.
+    await pjPlansRef().update(new firebase.firestore.FieldPath('plans', plan.id), pjPlanDoc(plan)).catch(e => {
+      if (e.code === 'not-found') return pjPlansRef().set({ plans: { [plan.id]: pjPlanDoc(plan) } }, { merge: true });
+      throw e;
+    });
+    return true;
   } catch (e) {
     _pj.plansGen++;
     _pj.plans = before; pjDrawPlans();
     alert('Could not save "' + plan.name + '": ' + (e.code === 'permission-denied' ? 'your account is not allowed to change shared data.' : (e.code || e.message)));
+    return false;
   }
 }
 
@@ -1666,6 +1691,7 @@ ${lever('rebate', 'Rebate rate', 8, 16, 0.1, 11)}
 <div class="lc-stage">
 <section class="pjc lc-chart"><div class="chead"><div class="legend"><span><i class="lg"></i>Actual</span><span><i class="lg trend"></i>Current trend</span><span><i class="lg green"></i>Your plan</span><span><i class="lg val"></i>Valuation ($1M, $2M…)</span><span><i class="lgt"></i>Goal</span></div><div class="cseg"><p class="segcap" data-k="cap"></p><div data-k="mseg"></div><div data-k="seg"></div></div></div><div class="chart" data-k="chart" data-fill="1"></div></section>
 <div class="mgrid" data-k="miles"></div>
+<section class="pjc tcard tp" data-k="tplan"></section>
 <section class="pjc tcard"><div class="thead"><h2>Monthly targets</h2><p data-k="tsum"></p></div><div class="tscroll"><table class="tt"><thead><tr><th>Month</th><th>Rx count</th><th>Rx sales</th><th>Gross profit</th><th>Expense budget</th><th>Net profit</th><th>Valuation</th></tr></thead><tbody data-k="trows"></tbody><tfoot data-k="tfoot"></tfoot></table></div></section>
 <p class="method" data-k="method"></p>
 </div>
@@ -1720,10 +1746,112 @@ function pjDrawPlans() {
   const PM = _pj.PM, L = PM.L, GS = pjGoalTags(), cur = pjSnap(_pj.st), pd = _pj.pendingDel, plans = _pj.plans || [];
   const note = _pj.plansState === 'error' ? '<span class="pnone">Couldn\'t load shared plans. Check your connection and reopen this page.</span>' : '';
   const when = p => { const d = p.savedAt ? new Date(p.savedAt) : null; return (p.savedBy ? 'Saved by ' + p.savedBy : 'Saved') + (d && !isNaN(d) ? ' on ' + d.toLocaleDateString('en-CA', {month:'short', day:'numeric', year:'numeric'}) : ''); };
+  const act = tpActive(), inUse = act ? act.planId : null;
   pjSet('plist', plans.length ? note + plans.map(p => { const n = pjMovesList(Object.assign({},PJ_LV0,p.lv)).length, w = PM.win(p.w) || PM.win('six'), id = pjEsc(p.id);
-    return `<div class="pchip${pjSnap(p)===cur?' on':''}"><button class="pload" data-act="load" data-id="${id}" title="${pjEsc(when(p))}"><b>${pjEsc(p.name)}</b><span>${GS[p.goal]||GS['10k']} by ${PM.lab(L+pjPlanOff(p))} · ${w.label}${p.m ? ' · ' + GROWTH_METHODS.find(x => x.id === p.m).label : ''} · ${n?`${n} move${n>1?'s':''}`:'no moves'}</span></button><button class="pdel${pd===p.id?' arm':''}" data-act="del" data-id="${id}" aria-label="Delete ${pjEsc(p.name)}">${pd===p.id?'Delete':'×'}</button></div>`; }).join('')
+    return `<div class="pchip${pjSnap(p)===cur?' on':''}"><button class="pload" data-act="load" data-id="${id}" title="${pjEsc(when(p))}"><b>${pjEsc(p.name)}</b><span>${GS[p.goal]||GS['10k']} by ${PM.lab(L+pjPlanOff(p))} · ${w.label}${p.m ? ' · ' + GROWTH_METHODS.find(x => x.id === p.m).label : ''} · ${n?`${n} move${n>1?'s':''}`:'no moves'}${p.id===inUse?' · <b class="soon">sets the targets</b>':''}</span></button>${p.id===inUse?`<button class="pdel" disabled title="This plan sets the targets. Stop using it first." aria-label="${pjEsc(p.name)} sets the targets and can't be deleted">×</button>`:`<button class="pdel${pd===p.id?' arm':''}" data-act="del" data-id="${id}" aria-label="Delete ${pjEsc(p.name)}">${pd===p.id?'Delete':'×'}</button>`}</div>`; }).join('')
     : note || (_pj.plans === null ? '<span class="pnone">Loading saved plans…</span>' : '<span class="pnone">None yet. Save a plan to come back to it or show it in a meeting. Saved plans are shared across your devices.</span>'));
+  pjDrawTargets();
 }
+// ── Targets plan: a saved plan's locked months set the weekly and monthly targets ──
+// The 12 months after the last month of data, worked out once when the plan is
+// saved, so the targets stay put as new months come in.
+function pjFeeRate(PM) {   // fee + markup (Rx GP) per Rx, last 3 months with an Rx count
+  const s = PM.D.filter(d => d.cnt > 0).slice(-3), c = s.reduce((a, d) => a + d.cnt, 0);
+  return c > 0 ? s.reduce((a, d) => a + calcMonthData(d.m).rxGP, 0) / c : 0;
+}
+function pjLockMonths(PM, w, lv) {
+  const pl = PM.plan(w, lv), fr = pjFeeRate(PM), months = [];
+  for (let j = 1; j <= 12; j++) {
+    const cnt = PM.hasCnt ? Math.max(0, Math.round(pl.cnt(j))) : null;
+    months.push({ key: tpKeyOfAbs(PM.lastAbs + j), cnt, fm: cnt != null && fr > 0 ? Math.round(cnt * fr) : null, net: Math.round(pl.at(j)) });
+  }
+  return { months, rates: { fm: Math.round(fr * 100) / 100, gp: Math.round(PM.gpPerRx() * 100) / 100 } };
+}
+const pjTp = () => _pj.tp || (_pj.tp = { id: null, edit: null });
+const pjTpDay = iso => { const d = new Date(iso.length === 10 ? iso + 'T12:00:00' : iso); return isNaN(d) ? '' : d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }); };
+const pjTpLab = key => PJ_MN[+key.slice(5) - 1] + ' ' + key.slice(0, 4);
+const pjTpWk = (key, v) => { const [y, m] = key.split('-').map(Number); return v * 7 / tpDim(y, m); };
+function pjTpRows() {   // the months shown: unsaved edits, else the plan's own
+  const tp = pjTp(), p = (_pj.plans || []).find(x => x.id === tp.id);
+  return !p || !p.months ? null : tp.edit && tp.edit.id === p.id ? tp.edit.months : p.months;
+}
+function pjDrawTargets() {
+  const r = pjRoot(); if (!r || !_pj.PM) return;
+  const plans = _pj.plans || [], act = tpActive(), tp = pjTp(), f$ = _pj.PM.f$, esc = pjEsc;
+  if (tp.id && !plans.some(p => p.id === tp.id)) tp.id = null;
+  if (!tp.id && act && plans.some(p => p.id === act.planId)) tp.id = act.planId;
+  const p = plans.find(x => x.id === tp.id), using = !!(act && p && act.planId === p.id);
+  if (tp.edit && (!p || tp.edit.id !== p.id)) tp.edit = null;
+  const status = act
+    ? `<b>${esc(act.name || 'A saved plan')}</b> has set the Rx count, fee + markup and net profit targets since the week of ${pjTpDay(act.effectiveFrom)}. Weekly Metrics and Monthly Data show its numbers; the Rx count and fee + markup boxes in Settings are paused until you stop using it.`
+    : 'Pick a saved plan to set the Rx count and fee + markup targets on Weekly Metrics and the monthly targets on Monthly Data. Until then the weekly targets come from Settings.';
+  let h = `<div class="thead"><h2>Targets plan</h2><p>${status}</p></div>`;
+  if (_pj.plans === null) { pjSet('tplan', h + '<p class="tp-note">Loading saved plans…</p>'); return; }
+  if (!plans.length) { pjSet('tplan', h + '<p class="tp-note">No saved plans yet. Set your goal and moves, then use “+ Save this plan”. Saving locks in its next 12 months.</p>'); return; }
+  h += `<div class="tp-bar"><select data-tp="pick" aria-label="Saved plan"><option value="">Choose a saved plan…</option>${plans.map(x => `<option value="${esc(x.id)}"${x.id === tp.id ? ' selected' : ''}>${esc(x.name)}${act && act.planId === x.id ? ' (in use)' : ''}</option>`).join('')}</select>`;
+  if (p) h += using ? `<span class="tp-on">✓ Setting the targets</span><button class="pbtn sm" data-tp="stop">Stop using</button>`
+                    : `<button class="pbtn pri sm" data-tp="use"${p.months ? '' : ' disabled'}>Use for targets</button>`;
+  h += '</div>';
+  if (p && !p.months) h += `<p class="tp-note">This plan was saved before plans kept their numbers. <button class="pbtn sm" data-act="load" data-id="${esc(p.id)}">Open it</button> then save it again under the same name to lock in its 12 months.</p>`;
+  if (p && p.months) {
+    const rows = pjTpRows(), n0 = v => v == null ? '' : Math.round(v);
+    h += `<div class="tscroll"><table class="tt"><thead><tr><th>Month</th><th>Rx count</th><th>≈ per week</th><th>Fee + markup</th><th>≈ per week</th><th>Net profit</th></tr></thead><tbody>${rows.map((m, i) =>
+      `<tr><td>${pjTpLab(m.key)}</td>${['cnt', 'fm'].map(f => `<td><input type="number" step="1" inputmode="numeric" data-tpi="${f}" data-i="${i}" value="${n0(m[f])}" aria-label="${f === 'cnt' ? 'Rx count' : 'Fee + markup'}, ${pjTpLab(m.key)}"></td><td class="wk" data-tpw="${f}${i}"></td>`).join('')}<td><input type="number" step="1" inputmode="numeric" data-tpi="net" data-i="${i}" value="${n0(m.net)}" aria-label="Net profit, ${pjTpLab(m.key)}"></td></tr>`).join('')}</tbody><tfoot data-k="tpfoot"></tfoot></table></div>`;
+    h += `<div class="tp-save" data-k="tpsave"></div>`;
+    const rt = p.rates && p.rates.fm > 0 ? ` Fee + markup = Rx count × ${_pj.PM.f2(p.rates.fm)}, the fee + markup per Rx over the last 3 months. Change a month’s Rx count and its fee + markup moves ${_pj.PM.f2(p.rates.fm)} and its net profit ${_pj.PM.f2(p.rates.gp)} per Rx; you can then adjust either by hand.` : '';
+    h += `<p class="tp-note">Locked in ${pjTpDay(p.savedAt) || 'when saved'}: ${pjTpLab(p.months[0].key)} to ${pjTpLab(p.months[p.months.length - 1].key)}, the 12 months after the last month of data.${rt} Each month is split into weeks by days, so a week that crosses two months takes a share of each.</p>`;
+  }
+  pjSet('tplan', h);
+  pjTpRefresh();
+}
+// Update everything but the box being typed in, so editing never loses focus.
+function pjTpRefresh() {
+  const r = pjRoot(), rows = pjTpRows(), tp = pjTp(); if (!r || !rows) return;
+  const p = (_pj.plans || []).find(x => x.id === tp.id), f$ = _pj.PM.f$, n = v => Math.round(v).toLocaleString('en-US');
+  r.querySelectorAll('[data-tpi]').forEach(el => {
+    const i = +el.dataset.i, f = el.dataset.tpi, v = rows[i][f];
+    if (el !== document.activeElement) el.value = v == null ? '' : Math.round(v);
+    el.classList.toggle('ed', Math.round(v ?? NaN) !== Math.round(p.months[i][f] ?? NaN) && !(v == null && p.months[i][f] == null));
+  });
+  rows.forEach((m, i) => ['cnt', 'fm'].forEach(f => { const c = r.querySelector(`[data-tpw="${f}${i}"]`); if (c) c.textContent = m[f] == null ? '—' : f === 'fm' ? f$(pjTpWk(m.key, m[f])) : n(pjTpWk(m.key, m[f])); }));
+  const sum = f => rows.some(m => m[f] != null) ? rows.reduce((a, m) => a + (Number(m[f]) || 0), 0) : null;
+  const c = sum('cnt'), fm = sum('fm'), nt = sum('net');
+  pjSet('tpfoot', `<tr><td>12 months</td><td>${c == null ? '—' : n(c)}</td><td class="wk">${c == null ? '' : n(c / 52.18)}</td><td>${fm == null ? '—' : f$(fm)}</td><td class="wk">${fm == null ? '' : f$(fm / 52.18)}</td><td class="net">${nt == null ? '—' : f$(nt)}</td></tr>`);
+  pjSet('tpsave', tp.edit ? `<span>Unsaved changes</span><button class="pbtn pri sm" data-tp="save">Save changes</button><button class="pbtn sm" data-tp="undo">Undo changes</button>` : '');
+}
+function pjTpInput(el) {
+  const tp = pjTp(), p = (_pj.plans || []).find(x => x.id === tp.id); if (!p || !p.months) return;
+  if (!tp.edit) tp.edit = { id: p.id, months: p.months.map(m => Object.assign({}, m)) };
+  const row = tp.edit.months[+el.dataset.i], f = el.dataset.tpi, v = el.value === '' || !isFinite(+el.value) ? null : +el.value;
+  // Rx count drives fee + markup and net profit at the plan's per-Rx rates.
+  if (f === 'cnt' && p.rates && row.cnt != null && v != null) {
+    const d = v - row.cnt;
+    if (row.fm != null && p.rates.fm > 0) row.fm += d * p.rates.fm;
+    if (row.net != null) row.net += d * (p.rates.gp || 0);
+  }
+  row[f] = v;
+  pjTpRefresh();
+}
+async function pjTpAct(a, el) {
+  const tp = pjTp(), p = (_pj.plans || []).find(x => x.id === tp.id);
+  if (a === 'pick') { tp.id = el.value || null; tp.edit = null; pjDrawTargets(); return; }
+  if (!p || tp.busy) return;
+  if (a === 'undo') { tp.edit = null; pjDrawTargets(); return; }
+  tp.busy = true;
+  try {
+    let plan = p;
+    if (tp.edit && (a === 'save' || a === 'use')) {
+      plan = Object.assign({}, p, { months: tp.edit.months.map(m => ({ key: m.key, cnt: m.cnt == null ? null : Math.max(0, Math.round(m.cnt)), fm: m.fm == null ? null : Math.max(0, Math.round(m.fm)), net: m.net == null ? null : Math.round(m.net) })) });
+      if (!(await pjSavePlan(plan))) return;
+      tp.edit = null;
+      const act = tpActive();
+      if (a === 'save' && act && act.planId === plan.id) await tpUsePlan(plan);   // the targets follow the edit from this week on
+    }
+    if (a === 'use') await tpUsePlan(plan);
+    if (a === 'stop') await tpUsePlan(null);
+  } finally { tp.busy = false; pjDrawPlans(); }
+}
+
 function pjOpenSave(on) { const f = pjQ('.psave'), b = pjQ('[data-act="save-open"]'), i = pjQ('[data-name]'); if (!f) return; f.hidden = !on; b.hidden = on; if (on) { i.value = pjDefName(); i.focus(); i.select(); } }
 function pjImpact(key, T, aT) {
   const PM = _pj.PM, v = _pj.st.lv[key];
@@ -1828,6 +1956,8 @@ function pjBind(page) {
       return;
     }
     if (!_pj.PM) return;
+    const tb = e.target.closest && e.target.closest('button[data-tp]');
+    if (tb) { pjTpAct(tb.dataset.tp, tb); return; }
     const t = e.target.closest('[data-w],[data-m],[data-act],[data-apply]');
     if (_pj.pendingDel != null && !(t && t.dataset.act === 'del')) { _pj.pendingDel = null; pjDrawPlans(); }
     if (!t) return;
@@ -1839,7 +1969,7 @@ function pjBind(page) {
       const a = t.dataset.act;
       if (a === 'save-open') { pjOpenSave(true); return; }
       if (a === 'save-cancel') { pjOpenSave(false); return; }
-      if (a === 'del') { const id = t.dataset.id; if (_pj.pendingDel === id) { _pj.pendingDel = null; pjDeletePlan(id); } else { _pj.pendingDel = id; pjDrawPlans(); } return; }
+      if (a === 'del') { const id = t.dataset.id; const ac = tpActive(); if (ac && ac.planId === id) return; if (_pj.pendingDel === id) { _pj.pendingDel = null; pjDeletePlan(id); } else { _pj.pendingDel = id; pjDrawPlans(); } return; }
       if (a === 'load') { const p = (_pj.plans || []).find(x => x.id === t.dataset.id); if (!p) return; const GS = pjGoalTags(), k = pjKFor(_pj.PM, _pj.PM.lastAbs + pjPlanOff(p)); const pw = _pj.PM.win(p.w) ? p.w : 'three'; setGrowthModel(Object.assign({ window: _pj.PM.winN(pw) }, p.m ? { method: p.m } : {})); _pj.st = { w: pw, goal: GS[p.goal] ? p.goal : '10k', k, t: _pj.PM.lastAbs + k, lv: Object.assign({}, PJ_LV0, p.lv) }; }
       else if (a === 'kprev') st.k = Math.max(1, st.k - 1);
       else if (a === 'knext') st.k = Math.min(PJ_KMAX, st.k + 1);
@@ -1856,13 +1986,16 @@ function pjBind(page) {
     e.preventDefault();
     const st = _pj.st, name = (pjQ('[data-name]').value || '').trim() || pjDefName();
     const same = (_pj.plans || []).find(p => p.name === name);   // same name replaces that plan, as before
-    const plan = { id: same ? same.id : pjNewId(), name, w: st.w, m: growthModel().method, goal: st.goal, k: st.k, t: _pj.PM.lastAbs + st.k, lv: Object.assign({}, st.lv),
-                   savedAt: new Date().toISOString(), savedBy: (auth.currentUser && auth.currentUser.email) || '' };
+    const plan = Object.assign({ id: same ? same.id : pjNewId(), name, w: st.w, m: growthModel().method, goal: st.goal, k: st.k, t: _pj.PM.lastAbs + st.k, lv: Object.assign({}, st.lv),
+                   savedAt: new Date().toISOString(), savedBy: (auth.currentUser && auth.currentUser.email) || '' }, pjLockMonths(_pj.PM, st.w, st.lv));
     pjOpenSave(false);
-    pjSavePlan(plan);
+    const tp = pjTp(); if (tp.edit && tp.edit.id === plan.id) tp.edit = null;   // a fresh save replaces unsaved month edits
+    pjSavePlan(plan).then(ok => { const ac = tpActive(); if (ok && ac && ac.planId === plan.id) tpUsePlan(plan).then(() => pjDrawPlans()); });
   });
   page.addEventListener('keydown', e => { if (e.key === 'Escape' && e.target.matches('[data-name]')) pjOpenSave(false); });
+  page.addEventListener('change', e => { if (_pj.PM && e.target.matches('select[data-tp]')) pjTpAct(e.target.dataset.tp, e.target); });
   page.addEventListener('input', e => {
+    if (_pj.PM && e.target.dataset && e.target.dataset.tpi) { pjTpInput(e.target); return; }
     const x = e.target.dataset && e.target.dataset.l;
     if (!x || !_pj.PM) return;
     const st = _pj.st;
@@ -2747,6 +2880,7 @@ function renderMonthly() {
     </div>
 
     ${!months.length ? '<div class="alert alert-warning">No months added yet. Click <strong>+ Add Month</strong> to get started.</div>' : ''}
+    ${monthlyPlanCard()}
 
     ${months.length ? `
     <div class="card" style="padding:0;overflow:hidden">
@@ -2769,6 +2903,41 @@ function renderMonthly() {
         </table>
       </div>
     </div>` : ''}`;
+}
+
+// The plan in use on Projections, month by month: its targets beside what
+// Monthly Data shows (or, for a month not entered yet, Weekly Metrics so far).
+function monthlyPlanCard() {
+  const act = tpActive();
+  if (!act) return '';
+  const keys = Object.keys(act.months).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
+  if (!keys.length) return '';
+  const byKey = new Map(months.map(m => [m.monthKey, m])), cur = currentMonthKey();
+  const n = v => Math.round(v).toLocaleString('en-CA');
+  const cell = (actual, target, money, soFar) => {
+    if (target == null) return `<td>${actual == null ? '—' : money ? fmt(actual) : n(actual)}</td>`;
+    const t = money ? fmt(target) : n(target);
+    if (actual == null) return `<td><span style="color:var(--light)">target</span> ${t}</td>`;
+    const d = actual - target, ok = d >= 0;
+    return `<td>${money ? fmt(actual) : n(actual)} <span style="color:var(--light)">of ${t}</span>
+      <div style="font-size:.72rem;font-weight:700;color:${soFar ? 'var(--light)' : ok ? 'var(--teal)' : 'var(--red)'}">${soFar ? 'so far (Weekly Metrics)' : ok ? (d === 0 ? 'on target' : (money ? fmt(d) : n(d)) + ' above') : (money ? fmt(-d) : n(-d)) + ' short'}</div></td>`;
+  };
+  const rows = keys.map(k => {
+    const m = byKey.get(k), d = m ? calcMonthData(m) : null, [y, mo] = k.split('-').map(Number);
+    const wk = !m && k <= cur && weeksInMonth(y, mo).length > 0;
+    const cnt = m ? (Number(m.rxCount) || null) : wk ? monthlyTotal('rxCount', y, mo) : null;
+    const fm  = m ? d.rxGP : wk ? monthlyTotal('feeMarkup', y, mo) : null;
+    return `<tr${k === cur ? ' style="background:var(--bg)"' : ''}><td><strong>${monthKeyToLabel(k)}</strong>${k === cur ? ' <span class="text-xs text-light">this month</span>' : ''}</td>
+      ${cell(cnt, tpMonthTarget('cnt', k), false, wk)}${cell(fm, tpMonthTarget('fm', k), true, wk)}${cell(m ? d.netProfit : null, tpMonthTarget('net', k), true, false)}</tr>`;
+  }).join('');
+  return `<div class="card" style="padding:0;overflow:hidden;margin-bottom:16px">
+    <div style="padding:14px 18px 4px"><div class="card-title" style="margin-bottom:4px">Targets from the plan “${esc(act.name || '')}”</div>
+      <div class="text-sm text-light">Set on Projections. Fee + markup is the month's Rx gross profit; net profit is total gross profit minus expenses, as in the table below.</div></div>
+    <div class="tbl-wrap"><table class="data-tbl">
+      <thead><tr><th>Month</th><th>Rx Count</th><th>Fee + Markup</th><th>Net Profit</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`;
 }
 
 function deleteMonth(id) {
@@ -4632,27 +4801,35 @@ function renderSettings() {
         <div class="hint">Implied weekly pace to hit goal: <strong>${impliedBPWeeklyTarget()} packs/week</strong></div>
       </div>
 
+      ${(() => {
+        // A Projections plan in use sets these two; the boxes pause until it stops.
+        const tpa = tpActive(), wk = getCurrentMondayISO(), mk = currentMonthKey();
+        const byPlan = tpa ? `<div class="alert alert-success" style="margin:0 0 12px">These two targets are set by the plan <strong>${esc(tpa.name || '')}</strong> on Projections, since the week of ${weekLabel(tpa.effectiveFrom)}. They follow the plan month by month.
+          <div style="margin-top:8px"><button class="btn btn-ghost btn-xs" onclick="tpStopFromSettings()">Stop using the plan</button></div></div>` : '';
+        const rxW = getTargetForWeek('rxCount', wk), fmW = getTargetForWeek('feeMarkup', wk);
+        const rxM = tpa ? tpMonthTarget('cnt', mk) : null, fmM = tpa ? tpMonthTarget('fm', mk) : null;
+        return `${byPlan}
       <div class="setting-block">
         <div class="setting-label">Rx Count</div>
         <div class="form-row">
-          <label>Weekly target (prescriptions filled)</label>
-          <input type="number" min="0" step="1" style="max-width:140px" value="${s.rxWeeklyTarget||0}"
+          <label>Weekly target (prescriptions filled)${tpa ? ' · set by plan' : ''}</label>
+          <input type="number" min="0" step="1" style="max-width:140px" value="${tpa ? rxW : (s.rxWeeklyTarget||0)}"${tpa ? ' disabled' : ''}
             oninput="updateWeeklyTarget('rxCount',parseInt(this.value)||0)">
-          <div class="hint">Monthly target auto-calculated: ${Math.round((s.rxWeeklyTarget||0)*4.33)} Rx/month</div>
+          <div class="hint">${tpa ? `This week: ${rxW} Rx · this month: ${rxM != null ? rxM.toLocaleString('en-CA') + ' Rx' : 'not in the plan'}` : `Monthly target auto-calculated: ${Math.round((s.rxWeeklyTarget||0)*4.33)} Rx/month`}</div>
         </div>
       </div>
 
       <div class="setting-block">
         <div class="setting-label">Fee + Markup</div>
         <div class="form-row">
-          <label>Weekly target ($ dispensing fee + markup)</label>
+          <label>Weekly target ($ dispensing fee + markup)${tpa ? ' · set by plan' : ''}</label>
           <div class="input-prefix" style="max-width:160px"><span>$</span>
-            <input type="number" min="0" step="1" value="${s.feeMarkupWeeklyTarget||0}"
+            <input type="number" min="0" step="1" value="${tpa ? fmW : (s.feeMarkupWeeklyTarget||0)}"${tpa ? ' disabled' : ''}
               oninput="updateWeeklyTarget('feeMarkup',parseFloat(this.value)||0)">
           </div>
-          <div class="hint">Monthly target auto-calculated: ${fmt(Math.round((s.feeMarkupWeeklyTarget||0)*4.33))}/month · set to 0 to hide the goal line</div>
+          <div class="hint">${tpa ? `This week: ${fmt(fmW)} · this month: ${fmM != null ? fmt(fmM) : 'not in the plan'}` : `Monthly target auto-calculated: ${fmt(Math.round((s.feeMarkupWeeklyTarget||0)*4.33))}/month · set to 0 to hide the goal line`}</div>
         </div>
-      </div>
+      </div>`; })()}
     </div>
 
     <div class="card">
@@ -5209,7 +5386,79 @@ function getTargetForWeek(metric, weekStart) {
   const history = weeklyTargets
     .filter(t => t.metric === metric && t.effectiveFrom <= weekStart)
     .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-  return history.length ? history[0].value : (settings[key] || 0);
+  const manual = history.length ? history[0].value : (settings[key] || 0);
+  const planned = tpWeekTarget(metric, weekStart, manual);   // a plan in use wins
+  return planned != null ? planned : manual;
+}
+
+// ================================================================
+// TARGETS FROM A SAVED PLAN
+// ================================================================
+// A Projections plan "used for targets" sets the Rx count and fee + markup
+// targets (weekly and monthly) and a monthly net profit target. Its locked
+// month numbers are copied into the weeklyTargets history as
+//   { metric:'plan', effectiveFrom:<Monday>, planId, name, months:{'YYYY-MM':{cnt,fm,net}} }
+// and { metric:'plan', effectiveFrom, planId:null } records that it stopped.
+// The copy means targets never move unless someone changes the plan, and past
+// weeks keep whatever target was in force for them.
+const TP_FIELD = { rxCount: 'cnt', feeMarkup: 'fm' };   // weekly metric -> plan month field
+const tpPad = n => String(n).padStart(2, '0');
+const tpDim = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();   // days in month m (1-12)
+function tpToday() { const d = new Date(); return d.getFullYear() + '-' + tpPad(d.getMonth() + 1) + '-' + tpPad(d.getDate()); }
+// Calendar arithmetic only: never subtract Date objects (DST).
+function tpAddDays(iso, n) { const [y, m, d] = iso.split('-').map(Number), t = new Date(Date.UTC(y, m - 1, d + n)); return t.getUTCFullYear() + '-' + tpPad(t.getUTCMonth() + 1) + '-' + tpPad(t.getUTCDate()); }
+const tpKeyOfAbs = t => Math.floor(t / 12) + '-' + tpPad(t % 12 + 1);   // y*12+(m-1) -> 'YYYY-MM'
+
+// The plan entry in force on a date, or null when no plan was in use.
+function tpEntryAt(iso) {
+  let best = null;
+  weeklyTargets.forEach(t => { if (t && t.metric === 'plan' && t.effectiveFrom <= iso && (!best || t.effectiveFrom >= best.effectiveFrom)) best = t; });
+  return best && best.planId && best.months && typeof best.months === 'object' ? best : null;
+}
+function tpActive() { return tpEntryAt(tpToday()); }
+
+// A month's target from the plan in force that month (as of its last day, or
+// today for the month in progress). field: 'cnt' | 'fm' | 'net'.
+function tpMonthTarget(field, key) {
+  const [y, m] = key.split('-').map(Number), last = key + '-' + tpPad(tpDim(y, m)), t = tpToday();
+  const e = tpEntryAt(last < t ? last : t), mo = e && e.months[key], v = mo ? Number(mo[field]) : NaN;
+  return mo && mo[field] != null && isFinite(v) ? v : null;
+}
+
+// A week's share of the plan, by days: each day carries 1/(days in its month)
+// of that month's target, so a week across two months takes a share of each.
+// Days outside the plan's 12 months fall back to the manual weekly target.
+function tpWeekTarget(metric, weekStart, manual) {
+  const f = TP_FIELD[metric], e = f && tpEntryAt(weekStart);
+  if (!e) return null;
+  let sum = 0, covered = 0;
+  for (let i = 0; i < 7; i++) {
+    const day = tpAddDays(weekStart, i), [y, m] = day.split('-').map(Number), mo = e.months[day.slice(0, 7)], v = mo ? Number(mo[f]) : NaN;
+    if (mo && mo[f] != null && isFinite(v)) { sum += v / tpDim(y, m); covered++; }
+  }
+  if (!covered) return null;
+  return Math.round(sum + (covered < 7 ? (Number(manual) || 0) * (7 - covered) / 7 : 0));
+}
+
+async function tpStopFromSettings() {
+  if (!confirm('Stop using the plan for targets? From this week the Rx count and fee + markup targets go back to the numbers in Settings. Past weeks keep their targets.')) return;
+  if (await tpUsePlan(null)) renderSettings();
+}
+// Start (plan) or stop (null) using a plan for targets, from this week on.
+async function tpUsePlan(plan) {
+  const from = getCurrentMondayISO(), before = weeklyTargets.slice();
+  const entry = plan
+    ? { metric: 'plan', effectiveFrom: from, planId: plan.id, name: plan.name, months: Object.fromEntries(plan.months.map(r => [r.key, { cnt: r.cnt, fm: r.fm, net: r.net }])) }
+    : { metric: 'plan', effectiveFrom: from, planId: null };
+  weeklyTargets = weeklyTargets.filter(t => !(t && t.metric === 'plan' && t.effectiveFrom === from)).concat([entry]);
+  try {
+    await db.collection(FS_COL).doc(FS_WEEKLY_TARGETS).set({ targets: weeklyTargets });
+    return true;
+  } catch (e) {
+    weeklyTargets = before;
+    alert('Could not change the targets: ' + (e.code === 'permission-denied' ? 'your account is not allowed to change the weekly targets.' : (e.code || e.message)));
+    return false;
+  }
 }
 
 // ================================================================
@@ -5989,7 +6238,7 @@ function renderWeekModal() {
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
         ${mtdCell('Transfers', mT, Math.round(wTT*4.33))}
         ${mtdCell('Blister Packs', mBP, Math.round(wBPT*4.33))}
-        ${mtdCell('Rx Count', mRx, Math.round(wRxT*4.33))}
+        ${mtdCell('Rx Count', mRx, tpMonthTarget('cnt', currentMonthKey()) ?? Math.round(wRxT*4.33))}
       </div>
 
     </div>
