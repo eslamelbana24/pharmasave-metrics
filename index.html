@@ -2825,12 +2825,12 @@ function renderExpenses() {
         <div id="expAlertArea"></div>
         <div class="tbl-wrap mb-12">
           <table class="exp-tbl" id="expTable">
-            <thead><tr><th>Expense Name</th><th>Monthly Amount ($)</th><th></th></tr></thead>
+            <thead><tr><th>Expense Name</th><th>Monthly Amount ($)</th><th>Earlier months</th><th></th></tr></thead>
             <tbody id="expRows"></tbody>
             <tfoot><tr class="foot">
               <td><strong>Total Monthly Expenses</strong></td>
               <td><strong id="expTotal" style="color:var(--navy)">${fmt(total)}</strong></td>
-              <td></td>
+              <td></td><td></td>
             </tr></tfoot>
           </table>
         </div>
@@ -2838,6 +2838,7 @@ function renderExpenses() {
           <button class="btn btn-primary btn-sm" onclick="addExpLine()">+ Add Expense</button>
           <button class="btn btn-success btn-sm" onclick="saveExpenses()">Save Expenses</button>
         </div>
+        <div id="expBackfill"></div>
       `}
     </div>`;
 
@@ -2863,6 +2864,7 @@ function renderExpRows() {
     <tr>
       <td><input type="text" value="${esc(e.name)}" oninput="updExpLine(${i},'name',this.value)" placeholder="Expense name"></td>
       <td><input type="text" class="dollar-input" value="${(e.amount||0).toLocaleString('en-CA')}" oninput="updExpLine(${i},'amount',this.value)" placeholder="0"></td>
+      <td>${(n => `<button class="btn btn-xs" onclick="openExpBackfill(${i})" title="Add this cost to months entered before it was on this list">${n ? `In ${n} earlier month${n > 1 ? 's' : ''}` : 'Add to earlier months'}</button>`)(expBackfillMonths(e).length)}</td>
       <td><button class="btn btn-danger btn-xs" onclick="delExpLine(${i})">Delete</button></td>
     </tr>`).join('');
   setupDollarInputs(document.getElementById('expTable'));
@@ -2884,6 +2886,129 @@ function addExpLine() {
   settings.itemizedExpenses.push({id: uid(), name:'', amount:0});
   renderExpRows();
 }
+// ── Add one expense line to months entered before it was on the list ──
+// Each month keeps one expense total, fixed when it was entered, so a cost added
+// to this list later is missing from earlier months. This adds a line's monthly
+// amount to the months picked and records it on the month as expAdds[lineId], so
+// it is never added twice and can be taken back out.
+let expBf = null;   // { i, from, picked:Set }
+function expBackfillMonths(e) {
+  const id = String(e.id);
+  return months.filter(m => m.expAdds && m.expAdds[id] != null);
+}
+function openExpBackfill(i) {
+  const e = settings.itemizedExpenses[i];
+  if (!e) return;
+  const keys = [...new Set(months.map(m => m.monthKey).filter(k => /^\d{4}-\d{2}$/.test(k || '')))].sort();
+  const full = calcTotalExpenses();
+  // Months whose own total (before anything added here) is already at or above
+  // today's full list total most likely include this cost.
+  const own = m => (parseFloat(m.expenses) || 0) - Object.values(m.expAdds || {}).reduce((s, v) => s + (parseFloat(v) || 0), 0);
+  const picked = new Set(months.filter(m => !(m.expAdds && m.expAdds[String(e.id)] != null) && own(m) < full - 0.5).map(m => m.monthKey));
+  expBf = { i, from: keys[0] || '', picked };
+  renderExpBackfill();
+  const el = document.getElementById('expBackfill');
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function closeExpBackfill() { expBf = null; renderExpBackfill(); }
+function expBfFrom(v) { expBf.from = v; renderExpBackfill(); }
+function expBfPick(k, on) { if (on) expBf.picked.add(k); else expBf.picked.delete(k); renderExpBackfill(); }
+function renderExpBackfill() {
+  const el = document.getElementById('expBackfill');
+  if (!el) return;
+  const e = expBf && settings.itemizedExpenses[expBf.i];
+  if (!e) { el.innerHTML = ''; return; }
+  const id = String(e.id), amt = parseFloat(e.amount) || 0, name = esc(e.name || 'This expense');
+  const rows = [...months].filter(m => /^\d{4}-\d{2}$/.test(m.monthKey || '')).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  const keys = [...new Set(rows.map(m => m.monthKey))];
+  const done = rows.filter(m => m.expAdds && m.expAdds[id] != null);
+  const doneSum = done.reduce((s, m) => s + (parseFloat(m.expAdds[id]) || 0), 0);
+  const shown = rows.filter(m => m.monthKey >= expBf.from);
+  const todo = shown.filter(m => expBf.picked.has(m.monthKey) && !(m.expAdds && m.expAdds[id] != null));
+  const body = shown.map(m => {
+    const cur = parseFloat(m.expenses) || 0, has = m.expAdds && m.expAdds[id] != null, on = !has && expBf.picked.has(m.monthKey);
+    return `<tr>
+      <td><label style="display:flex;gap:8px;align-items:center;cursor:${has ? 'default' : 'pointer'}"><input type="checkbox" ${on ? 'checked' : ''} ${has ? 'disabled' : ''} onchange="expBfPick('${m.monthKey}', this.checked)"> ${monthKeyToLabel(m.monthKey)}</label></td>
+      <td>${fmt(cur)}</td>
+      <td>${has ? `<span style="color:var(--light)">already added (${fmt(m.expAdds[id])})</span>` : on ? '+' + fmt(amt) : '<span style="color:var(--light)">left as is</span>'}</td>
+      <td><strong>${fmt(on ? cur + amt : cur)}</strong></td>
+    </tr>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="card" style="margin-top:16px;box-shadow:none;border:1px solid var(--border)">
+      <div class="card-title">Add “${name}” to earlier months</div>
+      <p style="font-size:.8rem;color:var(--light);margin:0 0 12px">Each month in Monthly Data keeps the expense total it had when it was entered. This adds <b>${fmt(amt)}</b> (today's monthly amount) to each month you tick. Leave a month unticked if its total already includes this cost. Months already at or above today's full total of ${fmt(calcTotalExpenses())} start unticked, because they most likely include it.</p>
+      <div class="form-row" style="max-width:260px">
+        <label>This cost started in</label>
+        <select onchange="expBfFrom(this.value)">${keys.map(k => `<option value="${k}" ${k === expBf.from ? 'selected' : ''}>${monthKeyToLabel(k)}</option>`).join('')}</select>
+      </div>
+      ${rows.length ? `<div class="tbl-wrap mb-12"><table class="exp-tbl">
+        <thead><tr><th>Month</th><th>Expenses now</th><th>Change</th><th>New total</th></tr></thead>
+        <tbody>${body}</tbody>
+      </table></div>` : '<p style="color:var(--light)">No months in Monthly Data yet.</p>'}
+      <div id="expBfMsg"></div>
+      <div class="flex gap-8 wrap">
+        <button class="btn btn-primary btn-sm" ${todo.length && amt > 0 ? '' : 'disabled'} onclick="applyExpBackfill()">Add ${fmt(amt)} to ${todo.length} month${todo.length === 1 ? '' : 's'}</button>
+        ${done.length ? `<button class="btn btn-danger btn-sm" onclick="undoExpBackfill()">Take it back out of ${done.length} month${done.length === 1 ? '' : 's'} (−${fmt(doneSum)})</button>` : ''}
+        <button class="btn btn-sm" onclick="closeExpBackfill()">Close</button>
+      </div>
+    </div>`;
+}
+// Reads the months from the server first, so another open page or device can't
+// be overwritten with an older copy, then changes only the months named.
+async function expBfWrite(change) {
+  const say = (html, ms) => { const m = document.getElementById('expBfMsg'); if (!m) return; m.innerHTML = html; if (ms) setTimeout(() => { if (m) m.innerHTML = ''; }, ms); };
+  say('<p style="color:var(--light);font-size:.8rem">Saving…</p>');
+  try {
+    const ref = db.collection(FS_COL).doc(FS_MONTHS);
+    const doc = await ref.get();
+    const fresh = doc.exists && Array.isArray(doc.data().months) ? doc.data().months : months;
+    const n = change(fresh);
+    fresh.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+    await ref.set({ months: fresh });
+    months = fresh;
+    renderExpRows();
+    renderExpBackfill();
+    say(`<div class="alert alert-success">Saved: ${n} month${n === 1 ? '' : 's'} updated. Monthly Data, the Dashboard and Projections now use the new totals.</div>`, 6000);
+  } catch (err) {
+    console.error(err);
+    say(`<div class="alert alert-warning">Couldn't save: ${esc(err.message || err)}. Nothing was changed.</div>`);
+  }
+}
+function applyExpBackfill() {
+  const e = settings.itemizedExpenses[expBf.i];
+  if (!e) return;
+  const id = String(e.id), amt = parseFloat(e.amount) || 0, from = expBf.from, picked = new Set(expBf.picked);
+  if (amt <= 0) return;
+  expBfWrite(list => {
+    let n = 0;
+    list.forEach(m => {
+      if (m.monthKey < from || !picked.has(m.monthKey)) return;
+      if (m.expAdds && m.expAdds[id] != null) return;
+      m.expAdds = Object.assign({}, m.expAdds, { [id]: amt });
+      m.expenses = Math.round(((parseFloat(m.expenses) || 0) + amt) * 100) / 100;
+      n++;
+    });
+    return n;
+  });
+}
+function undoExpBackfill() {
+  const e = settings.itemizedExpenses[expBf.i];
+  if (!e) return;
+  const id = String(e.id);
+  expBfWrite(list => {
+    let n = 0;
+    list.forEach(m => {
+      if (!m.expAdds || m.expAdds[id] == null) return;
+      m.expenses = Math.round(((parseFloat(m.expenses) || 0) - (parseFloat(m.expAdds[id]) || 0)) * 100) / 100;
+      const rest = Object.assign({}, m.expAdds); delete rest[id];
+      if (Object.keys(rest).length) m.expAdds = rest; else delete m.expAdds;
+      n++;
+    });
+    return n;
+  });
+}
+
 function saveExpenses() {
   saveSettings();
   const a = document.getElementById('expAlertArea');
@@ -5012,6 +5137,8 @@ function saveModal(id, isNew) {
     months.push(record);
   } else {
     const idx = months.findIndex(x => x.id === id);
+    // Keep the record of expense lines added to this month from the Expenses page.
+    if (idx >= 0 && months[idx].expAdds) record.expAdds = months[idx].expAdds;
     if (idx >= 0) months[idx] = record;
   }
 
